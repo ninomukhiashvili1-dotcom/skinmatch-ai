@@ -1,0 +1,6 @@
+{
+  "name": "SkinMatch AI",
+  "description": "ორი სქინქეარ პროდუქტის ინგრედიენტების AI შედარება ეტიკეტის ფოტოებით და Open Beauty Facts მონაცემებით.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
