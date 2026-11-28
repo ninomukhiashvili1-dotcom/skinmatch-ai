@@ -34,18 +34,26 @@ function getGeminiClient(): GoogleGenAI {
 }
 
 function isRateLimitError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
-  return msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED');
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return (
+    msg.includes('429') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('overloaded')
+  );
 }
 
 function isModelNotFoundError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
-  return msg.includes('404') || msg.includes('NOT_FOUND');
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return msg.includes('404') || msg.includes('not_found');
 }
 
 function isTransientError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
-  return msg.includes('503') || msg.includes('UNAVAILABLE');
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return (
+    msg.includes('503') ||
+    msg.includes('unavailable') ||
+    msg.includes('overloaded')
+  );
 }
 
 async function generateWithModelFallback(
@@ -55,29 +63,43 @@ async function generateWithModelFallback(
     thinkingLevel: ThinkingLevel
   ) => GenerateContentParameters
 ): Promise<GenerateContentResponse> {
-  const tryModel = async (
+  const maxRetries = 3;
+
+  const tryModelWithBackoff = async (
     model: string,
     thinkingLevel: ThinkingLevel
   ): Promise<GenerateContentResponse> => {
-    try {
-      return await ai.models.generateContent(buildParams(model, thinkingLevel));
-    } catch (err) {
-      if (isTransientError(err)) {
-        await new Promise((resolve) => setTimeout(resolve, 900));
+    let lastErr: unknown;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
         return await ai.models.generateContent(buildParams(model, thinkingLevel));
+      } catch (err) {
+        lastErr = err;
+        if (isModelNotFoundError(err)) {
+          throw err;
+        }
+        if (isTransientError(err) || isRateLimitError(err)) {
+          if (attempt < maxRetries) {
+            const baseMs = 1000 * Math.pow(2, attempt);
+            const jitterMs = Math.floor(Math.random() * 250);
+            await new Promise((resolve) => setTimeout(resolve, baseMs + jitterMs));
+            continue;
+          }
+        }
+        throw err;
       }
-      throw err;
     }
+    throw lastErr;
   };
 
   try {
-    return await tryModel(PRIMARY_FLASH_MODEL, ThinkingLevel.LOW);
+    return await tryModelWithBackoff(PRIMARY_FLASH_MODEL, ThinkingLevel.LOW);
   } catch (err) {
-    if (isRateLimitError(err) || isModelNotFoundError(err)) {
+    if (isRateLimitError(err) || isTransientError(err) || isModelNotFoundError(err)) {
       console.warn(
-        `Primary model (${PRIMARY_FLASH_MODEL}) returned rate-limit/not-found; falling back to ${FALLBACK_LITE_MODEL}.`
+        `Primary model (${PRIMARY_FLASH_MODEL}) unavailable/overloaded; falling back to ${FALLBACK_LITE_MODEL}.`
       );
-      return await tryModel(FALLBACK_LITE_MODEL, ThinkingLevel.MINIMAL);
+      return await tryModelWithBackoff(FALLBACK_LITE_MODEL, ThinkingLevel.MINIMAL);
     }
     throw err;
   }
