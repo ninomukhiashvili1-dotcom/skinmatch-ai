@@ -19,6 +19,7 @@ import {
   extractIngredientsClientSide,
   getClientGeminiApiKey,
 } from './utils/clientVisionOcr';
+import { analyzeProductsClientSide } from './utils/clientAnalyzer';
 
 const INITIAL_PRODUCT_STATE: ProductInputState = {
   mode: 'image',
@@ -84,6 +85,40 @@ function splitObfInciClient(raw: string): string[] {
   return tokens.filter(Boolean);
 }
 
+function resolveObfStep1Client(
+  slot: 'A' | 'B',
+  input: ProductInputState
+): Step1ProductResult {
+  const slotLabelKa = slot === 'A' ? 'პროდუქტი 1' : 'პროდუქტი 2';
+  const rawText = (input.selectedObf?.ingredientsText ?? '').trim();
+  const extractedList = splitObfInciClient(rawText);
+  const productName =
+    input.customName.trim() ||
+    input.selectedObf?.productName ||
+    slotLabelKa;
+
+  if (extractedList.length === 0) {
+    return {
+      productSlot: slot,
+      sourceType: 'obf',
+      productName,
+      rawText,
+      extractedList: [],
+      isReadable: false,
+      unreadableReasonKa: `${slotLabelKa}: Open Beauty Facts პროდუქტს არ აქვს ინგრედიენტების სია.`,
+    };
+  }
+
+  return {
+    productSlot: slot,
+    sourceType: 'obf',
+    productName,
+    rawText,
+    extractedList,
+    isReadable: true,
+  };
+}
+
 function buildErrorDetails(
   response: Response,
   data: { code?: string; details?: string } | null,
@@ -146,10 +181,9 @@ export default function App() {
       let step1B: Step1ProductResult;
 
       const clientApiKey = getClientGeminiApiKey();
+      const needsImageOcr = productA.mode === 'image' || productB.mode === 'image';
 
-      if (clientApiKey) {
-        // Call Gemini Vision OCR directly from client using VITE_GEMINI_API_KEY
-        // (avoids serverless payload/timeout limits); parse OBF text directly without API call.
+      if (clientApiKey || !needsImageOcr) {
         const resolveClientStep1 = async (
           slot: 'A' | 'B',
           input: ProductInputState
@@ -166,31 +200,7 @@ export default function App() {
               input.customName
             );
           }
-          const rawText = (input.selectedObf?.ingredientsText ?? '').trim();
-          const extractedList = splitObfInciClient(rawText);
-          const productName =
-            input.customName.trim() ||
-            input.selectedObf?.productName ||
-            slotLabelKa;
-          if (extractedList.length === 0) {
-            return {
-              productSlot: slot,
-              sourceType: 'obf',
-              productName,
-              rawText,
-              extractedList: [],
-              isReadable: false,
-              unreadableReasonKa: `${slotLabelKa}: Open Beauty Facts პროდუქტს არ აქვს ინგრედიენტების სია.`,
-            };
-          }
-          return {
-            productSlot: slot,
-            sourceType: 'obf',
-            productName,
-            rawText,
-            extractedList,
-            isReadable: true,
-          };
+          return resolveObfStep1Client(slot, input);
         };
 
         step1A = await resolveClientStep1('A', productA);
@@ -213,7 +223,7 @@ export default function App() {
           return;
         }
       } else {
-        // Fallback to server-side Step 1 when VITE_GEMINI_API_KEY is not set in browser env
+        // Fallback for environments where VITE_GEMINI_API_KEY is unset and image OCR is needed
         const step1Response = await fetch('/api/analyze/step1-extract', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -248,7 +258,9 @@ export default function App() {
             status: 'error',
             currentStep: 1,
             failedStep: 1,
-            errorMessage: step1Data?.error || detailText,
+            errorMessage:
+              step1Data?.error ||
+              'ფოტოდან ინგრედიენტების წასაკითხად საჭიროა VITE_GEMINI_API_KEY ან აქტიური OCR სერვისი.',
             errorDetails: detailText,
           });
           return;
@@ -264,7 +276,7 @@ export default function App() {
         await new Promise((resolve) => setTimeout(resolve, 380 - step1Elapsed));
       }
 
-      // Step 2 -> Step 3: Single combined Gemini call for standardization + comparison
+      // Step 2 -> Step 3: Client-side INCI standardization, OBF check & comparison (no /api/* calls)
       activeStep = 2;
       setAgentState({
         status: 'running',
@@ -279,39 +291,20 @@ export default function App() {
         setAgentState((prev) =>
           prev.status === 'running' ? { ...prev, currentStep: 3 } : prev
         );
-      }, 1500);
+      }, 1100);
 
-      const combinedResponse = await fetch('/api/analyze/step2-3-analyze', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          productA: step1A,
-          productB: step1B,
-          targetIngredient: targetIngredient.trim(),
-        }),
-      });
+      const combinedData = await analyzeProductsClientSide(
+        step1A,
+        step1B,
+        targetIngredient.trim()
+      );
 
       if (step3Timer !== null) {
         window.clearTimeout(step3Timer);
         step3Timer = null;
       }
 
-      const { data: combinedData, rawText: combinedRaw } =
-        await readJsonSafe<AnalysisResult>(combinedResponse);
-
-      if (!combinedResponse.ok || !combinedData?.productA || !combinedData?.productB) {
-        const detailText = buildErrorDetails(combinedResponse, combinedData, combinedRaw);
-        setAgentState({
-          status: 'error',
-          currentStep: activeStep,
-          failedStep: activeStep,
-          errorMessage: combinedData?.error || detailText,
-          errorDetails: detailText,
-        });
-        return;
-      }
-
-      // Briefly display Step 3 active if the combined API call finished under 1.5s
+      // Briefly display Step 3 active if the client analysis finished rapidly
       if (activeStep === 2) {
         setAgentState({
           status: 'running',
