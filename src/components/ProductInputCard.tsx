@@ -157,14 +157,18 @@ export const ProductInputCard: React.FC<ProductInputCardProps> = ({
       const res = await fetch(
         `/api/products/search?q=${encodeURIComponent(trimmed)}`
       );
-      const data = (await res.json()) as {
-        products?: ObfProductCandidate[];
-        error?: string;
-      };
-      if (!res.ok) {
-        throw new Error(data.error || 'ძიება ვერ მოხერხდა.');
+      const raw = await res.text();
+      let data: { products?: ObfProductCandidate[]; error?: string } | null = null;
+      try {
+        data = raw ? (JSON.parse(raw) as { products?: ObfProductCandidate[]; error?: string }) : null;
+      } catch {
+        data = null;
       }
-      setSearchResults(Array.isArray(data.products) ? data.products : []);
+      if (!res.ok) {
+        const detail = data?.error || `HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ''}`;
+        throw new Error(detail);
+      }
+      setSearchResults(Array.isArray(data?.products) ? data.products : []);
     } catch (err) {
       setSearchError(
         err instanceof Error

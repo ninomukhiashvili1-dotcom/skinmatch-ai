@@ -15,6 +15,10 @@ import type {
   ProductInputState,
   Step1ProductResult,
 } from './types/skincare';
+import {
+  extractIngredientsClientSide,
+  getClientGeminiApiKey,
+} from './utils/clientVisionOcr';
 
 const INITIAL_PRODUCT_STATE: ProductInputState = {
   mode: 'image',
@@ -33,6 +37,70 @@ function isProductReady(product: ProductInputState): boolean {
   return Boolean(product.selectedObf && product.selectedObf.hasIngredients);
 }
 
+async function readJsonSafe<T>(
+  response: Response
+): Promise<{ data: (T & { error?: string; code?: string; details?: string }) | null; rawText: string }> {
+  const rawText = await response.text();
+  if (!rawText) {
+    return { data: null, rawText: '' };
+  }
+  try {
+    return {
+      data: JSON.parse(rawText) as T & { error?: string; code?: string; details?: string },
+      rawText,
+    };
+  } catch {
+    return { data: null, rawText };
+  }
+}
+
+function splitObfInciClient(raw: string): string[] {
+  const cleaned = raw
+    .replace(/^(ingredients|ინგრედიენტები|შემადგენლობა)\s*[:：-]?\s*/i, '')
+    .replace(/\r?\n/g, ' ')
+    .trim();
+  if (!cleaned) return [];
+  const tokens: string[] = [];
+  let current = '';
+  let depth = 0;
+  for (let i = 0; i < cleaned.length; i++) {
+    const ch = cleaned[i];
+    if (ch === '(' || ch === '[') {
+      depth += 1;
+      current += ch;
+    } else if (ch === ')' || ch === ']') {
+      depth = Math.max(0, depth - 1);
+      current += ch;
+    } else if ((ch === ',' || ch === ';') && depth === 0) {
+      const trimmed = current.trim().replace(/\.$/, '');
+      if (trimmed) tokens.push(trimmed);
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  const tail = current.trim().replace(/\.$/, '');
+  if (tail) tokens.push(tail);
+  return tokens.filter(Boolean);
+}
+
+function buildErrorDetails(
+  response: Response,
+  data: { code?: string; details?: string } | null,
+  rawText: string
+): string {
+  const parts: string[] = [`HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''}`];
+  if (data?.code) {
+    parts.push(data.code);
+  }
+  if (data?.details) {
+    parts.push(data.details);
+  } else if (!data && rawText) {
+    parts.push(rawText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 180));
+  }
+  return parts.join(' — ');
+}
+
 export default function App() {
   const [productA, setProductA] = useState<ProductInputState>({
     ...INITIAL_PRODUCT_STATE,
@@ -46,6 +114,7 @@ export default function App() {
     status: 'idle',
     currentStep: 1,
     errorMessage: null,
+    errorDetails: null,
     failedStep: null,
   });
   const [analysisResult, setAnalysisResult] = useState<AnalysisResult | null>(null);
@@ -64,6 +133,7 @@ export default function App() {
       status: 'running',
       currentStep: 1,
       errorMessage: null,
+      errorDetails: null,
       failedStep: null,
     });
 
@@ -72,47 +142,120 @@ export default function App() {
 
     try {
       const step1StartedAt = Date.now();
+      let step1A: Step1ProductResult;
+      let step1B: Step1ProductResult;
 
-      // Step 1: Vision OCR for uploaded photos only; Open Beauty Facts text is parsed directly without Gemini
-      const step1Response = await fetch('/api/analyze/step1-extract', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          productA: {
-            mode: productA.mode,
-            customName: productA.customName,
-            imageBase64: productA.imageBase64,
-            imageMimeType: productA.imageMimeType,
-            obfProductName: productA.selectedObf?.productName ?? null,
-            obfIngredientsText: productA.selectedObf?.ingredientsText ?? null,
-          },
-          productB: {
-            mode: productB.mode,
-            customName: productB.customName,
-            imageBase64: productB.imageBase64,
-            imageMimeType: productB.imageMimeType,
-            obfProductName: productB.selectedObf?.productName ?? null,
-            obfIngredientsText: productB.selectedObf?.ingredientsText ?? null,
-          },
-        }),
-      });
+      const clientApiKey = getClientGeminiApiKey();
 
-      const step1Data = (await step1Response.json()) as {
-        productA?: Step1ProductResult;
-        productB?: Step1ProductResult;
-        error?: string;
-      };
+      if (clientApiKey) {
+        // Call Gemini Vision OCR directly from client using VITE_GEMINI_API_KEY
+        // (avoids serverless payload/timeout limits); parse OBF text directly without API call.
+        const resolveClientStep1 = async (
+          slot: 'A' | 'B',
+          input: ProductInputState
+        ): Promise<Step1ProductResult> => {
+          const slotLabelKa = slot === 'A' ? 'პროდუქტი 1' : 'პროდუქტი 2';
+          if (input.mode === 'image') {
+            if (!input.imageBase64 || !input.imageMimeType) {
+              throw new Error(`${slotLabelKa}: სურათი არ არის ატვირთული.`);
+            }
+            return extractIngredientsClientSide(
+              slot,
+              input.imageBase64,
+              input.imageMimeType,
+              input.customName
+            );
+          }
+          const rawText = (input.selectedObf?.ingredientsText ?? '').trim();
+          const extractedList = splitObfInciClient(rawText);
+          const productName =
+            input.customName.trim() ||
+            input.selectedObf?.productName ||
+            slotLabelKa;
+          if (extractedList.length === 0) {
+            return {
+              productSlot: slot,
+              sourceType: 'obf',
+              productName,
+              rawText,
+              extractedList: [],
+              isReadable: false,
+              unreadableReasonKa: `${slotLabelKa}: Open Beauty Facts პროდუქტს არ აქვს ინგრედიენტების სია.`,
+            };
+          }
+          return {
+            productSlot: slot,
+            sourceType: 'obf',
+            productName,
+            rawText,
+            extractedList,
+            isReadable: true,
+          };
+        };
 
-      if (!step1Response.ok || !step1Data.productA || !step1Data.productB) {
-        setAgentState({
-          status: 'error',
-          currentStep: 1,
-          failedStep: 1,
-          errorMessage:
-            step1Data.error ||
-            'ეტიკეტებიდან ინგრედიენტების ამოკითხვა ვერ მოხერხდა. გთხოვთ ატვირთოთ უფრო მკაფიო ფოტო.',
+        step1A = await resolveClientStep1('A', productA);
+        step1B = await resolveClientStep1('B', productB);
+
+        if (!step1A.isReadable || !step1B.isReadable) {
+          const errors = [step1A, step1B]
+            .filter((r) => !r.isReadable)
+            .map((r) => r.unreadableReasonKa)
+            .filter(Boolean);
+          setAgentState({
+            status: 'error',
+            currentStep: 1,
+            failedStep: 1,
+            errorMessage:
+              errors.join(' ') ||
+              'ეტიკეტებიდან ინგრედიენტების ამოკითხვა ვერ მოხერხდა.',
+            errorDetails: null,
+          });
+          return;
+        }
+      } else {
+        // Fallback to server-side Step 1 when VITE_GEMINI_API_KEY is not set in browser env
+        const step1Response = await fetch('/api/analyze/step1-extract', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            productA: {
+              mode: productA.mode,
+              customName: productA.customName,
+              imageBase64: productA.imageBase64,
+              imageMimeType: productA.imageMimeType,
+              obfProductName: productA.selectedObf?.productName ?? null,
+              obfIngredientsText: productA.selectedObf?.ingredientsText ?? null,
+            },
+            productB: {
+              mode: productB.mode,
+              customName: productB.customName,
+              imageBase64: productB.imageBase64,
+              imageMimeType: productB.imageMimeType,
+              obfProductName: productB.selectedObf?.productName ?? null,
+              obfIngredientsText: productB.selectedObf?.ingredientsText ?? null,
+            },
+          }),
         });
-        return;
+
+        const { data: step1Data, rawText: step1Raw } = await readJsonSafe<{
+          productA?: Step1ProductResult;
+          productB?: Step1ProductResult;
+        }>(step1Response);
+
+        if (!step1Response.ok || !step1Data?.productA || !step1Data?.productB) {
+          const detailText = buildErrorDetails(step1Response, step1Data, step1Raw);
+          setAgentState({
+            status: 'error',
+            currentStep: 1,
+            failedStep: 1,
+            errorMessage: step1Data?.error || detailText,
+            errorDetails: detailText,
+          });
+          return;
+        }
+
+        step1A = step1Data.productA;
+        step1B = step1Data.productB;
       }
 
       // Ensure Step 1 is briefly legible when both products came from Open Beauty Facts
@@ -127,6 +270,7 @@ export default function App() {
         status: 'running',
         currentStep: 2,
         errorMessage: null,
+        errorDetails: null,
         failedStep: null,
       });
 
@@ -141,8 +285,8 @@ export default function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          productA: step1Data.productA,
-          productB: step1Data.productB,
+          productA: step1A,
+          productB: step1B,
           targetIngredient: targetIngredient.trim(),
         }),
       });
@@ -152,18 +296,17 @@ export default function App() {
         step3Timer = null;
       }
 
-      const combinedData = (await combinedResponse.json()) as AnalysisResult & {
-        error?: string;
-      };
+      const { data: combinedData, rawText: combinedRaw } =
+        await readJsonSafe<AnalysisResult>(combinedResponse);
 
-      if (!combinedResponse.ok || !combinedData.productA || !combinedData.productB) {
+      if (!combinedResponse.ok || !combinedData?.productA || !combinedData?.productB) {
+        const detailText = buildErrorDetails(combinedResponse, combinedData, combinedRaw);
         setAgentState({
           status: 'error',
           currentStep: activeStep,
           failedStep: activeStep,
-          errorMessage:
-            combinedData.error ||
-            'პროდუქტების სტანდარტიზაცია და შედარება ვერ დასრულდა.',
+          errorMessage: combinedData?.error || detailText,
+          errorDetails: detailText,
         });
         return;
       }
@@ -174,6 +317,7 @@ export default function App() {
           status: 'running',
           currentStep: 3,
           errorMessage: null,
+          errorDetails: null,
           failedStep: null,
         });
         await new Promise((resolve) => setTimeout(resolve, 320));
@@ -183,6 +327,7 @@ export default function App() {
         status: 'completed',
         currentStep: 3,
         errorMessage: null,
+        errorDetails: null,
         failedStep: null,
       });
       setAnalysisResult(combinedData);
@@ -190,16 +335,17 @@ export default function App() {
       setTimeout(() => {
         resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }, 120);
-    } catch {
+    } catch (err) {
       if (step3Timer !== null) {
         window.clearTimeout(step3Timer);
       }
+      const errMsg = err instanceof Error ? err.message : String(err);
       setAgentState({
         status: 'error',
         currentStep: activeStep,
         failedStep: activeStep,
-        errorMessage:
-          'ქსელის შეფერხება სერვერთან დაკავშირებისას. გთხოვთ შეამოწმოთ კავშირი და სცადოთ თავიდან.',
+        errorMessage: errMsg || 'Unknown API error',
+        errorDetails: errMsg || null,
       });
     }
   };

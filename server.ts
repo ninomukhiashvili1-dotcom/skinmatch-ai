@@ -218,7 +218,7 @@ async function startServer() {
     } catch (err) {
       console.error('Step 1 error:', err);
       const mapped = mapGeminiErrorToGeorgian(err);
-      res.status(mapped.status).json({ error: mapped.message, code: mapped.code });
+      res.status(mapped.status).json({ error: mapped.message, code: mapped.code, details: mapped.details });
     }
   });
 
@@ -255,7 +255,7 @@ async function startServer() {
     } catch (err) {
       console.error('Combined Step 2-3 error:', err);
       const mapped = mapGeminiErrorToGeorgian(err);
-      res.status(mapped.status).json({ error: mapped.message, code: mapped.code });
+      res.status(mapped.status).json({ error: mapped.message, code: mapped.code, details: mapped.details });
     }
   });
 

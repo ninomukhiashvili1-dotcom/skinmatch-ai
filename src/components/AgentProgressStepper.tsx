@@ -7,6 +7,7 @@ export interface AgentProgressState {
   status: 'idle' | 'running' | 'completed' | 'error';
   currentStep: AgentStepNumber;
   errorMessage?: string | null;
+  errorDetails?: string | null;
   failedStep?: AgentStepNumber | null;
 }
 
@@ -105,9 +106,14 @@ export const AgentProgressStepper: React.FC<{ state: AgentProgressState }> = ({
       {state.status === 'error' && state.errorMessage && (
         <div
           role="alert"
-          className="mt-4 rounded-2xl bg-[#FDF0EE] border border-[#F0C7C3] p-4 text-sm text-[#9E332B] leading-relaxed"
+          className="mt-4 rounded-2xl bg-[#FDF0EE] border border-[#F0C7C3] p-4 text-sm text-[#9E332B] leading-relaxed flex flex-col gap-2"
         >
-          {state.errorMessage}
+          <p className="font-medium">{state.errorMessage}</p>
+          {state.errorDetails && (
+            <p className="text-xs font-mono text-[#7D2620] bg-white/70 border border-[#F0C7C3] rounded-xl px-3 py-2 break-words">
+              დეტალები: {state.errorDetails}
+            </p>
+          )}
         </div>
       )}
     </section>

@@ -83,22 +83,34 @@ async function generateWithModelFallback(
   }
 }
 
+function sanitizeErrorDetails(raw: string): string {
+  return raw
+    .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED]')
+    .replace(/(api[_-]?key\s*[:=]\s*)[^\s&"']+/gi, '$1[REDACTED]')
+    .trim()
+    .slice(0, 320);
+}
+
 export function mapGeminiErrorToGeorgian(err: unknown): {
   status: number;
   code: string;
   message: string;
+  details: string;
 } {
-  const msg = err instanceof Error ? err.message : String(err);
+  const rawMsg = err instanceof Error ? err.message : String(err);
+  const details = sanitizeErrorDetails(rawMsg);
+
   if (
-    msg === 'GEMINI_API_KEY_MISSING' ||
-    msg.includes('API_KEY_INVALID') ||
-    msg.includes('PERMISSION_DENIED')
+    rawMsg === 'GEMINI_API_KEY_MISSING' ||
+    rawMsg.includes('API_KEY_INVALID') ||
+    rawMsg.includes('PERMISSION_DENIED')
   ) {
     return {
       status: 500,
       code: 'AUTH_OR_KEY_ERROR',
       message:
         'AI სერვისის გასაღები არ არის კონფიგურირებული ან არასწორია. გთხოვთ შეამოწმოთ Settings > Secrets პანელი.',
+      details,
     };
   }
   if (isRateLimitError(err)) {
@@ -107,6 +119,7 @@ export function mapGeminiErrorToGeorgian(err: unknown): {
       code: 'RATE_LIMIT',
       message:
         'AI მოთხოვნების ლიმიტი დროებით ამოიწურა. გთხოვთ სცადოთ რამდენიმე წამში.',
+      details,
     };
   }
   if (isModelNotFoundError(err)) {
@@ -115,14 +128,16 @@ export function mapGeminiErrorToGeorgian(err: unknown): {
       code: 'MODEL_NOT_FOUND',
       message:
         'AI მოდელი დროებით მიუწვდომელია. გთხოვთ სცადოთ მოგვიანებით.',
+      details,
     };
   }
-  if (msg.includes('INVALID_ARGUMENT') || msg.includes('400')) {
+  if (rawMsg.includes('INVALID_ARGUMENT') || rawMsg.includes('400')) {
     return {
       status: 400,
       code: 'INVALID_ARGUMENT',
       message:
         'AI სერვისმა ვერ დაამუშავა მოთხოვნილი მონაცემები. გთხოვთ გადაამოწმოთ ფოტო ან ინგრედიენტების ტექსტი.',
+      details,
     };
   }
   return {
@@ -130,6 +145,7 @@ export function mapGeminiErrorToGeorgian(err: unknown): {
     code: err instanceof SyntaxError ? 'JSON_PARSE_ERROR' : 'UPSTREAM_ERROR',
     message:
       'AI ანალიზის დროს დაფიქსირდა ტექნიკური ხარვეზი. გთხოვთ სცადოთ თავიდან.',
+    details,
   };
 }
 
