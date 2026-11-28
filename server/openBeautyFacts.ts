@@ -1,4 +1,5 @@
 import type { ObfProductCandidate } from '../src/types/skincare.ts';
+import { lookupSkincareProductsWithGemini } from './gemini.ts';
 
 const OBF_USER_AGENT = 'SkinMatchAI/1.0 (https://skinmatch.local; contact@skinmatch.local)';
 
@@ -46,6 +47,38 @@ function normalizeObfProduct(raw: RawObfProduct): ObfProductCandidate | null {
   };
 }
 
+async function fetchSearchEndpoint(
+  baseDomain: string,
+  query: string
+): Promise<ObfProductCandidate[]> {
+  const searchUrl = `https://${baseDomain}/cgi/search.pl?search_terms=${encodeURIComponent(
+    query
+  )}&search_simple=1&action=process&json=1&page_size=10`;
+
+  const response = await fetch(searchUrl, {
+    headers: {
+      'User-Agent': OBF_USER_AGENT,
+      Accept: 'application/json',
+    },
+    signal: AbortSignal.timeout(12000),
+  });
+
+  if (!response.ok) {
+    throw new Error(`${baseDomain} HTTP ${response.status}`);
+  }
+
+  const data = (await response.json()) as { products?: RawObfProduct[] };
+  const rawList = Array.isArray(data.products) ? data.products : [];
+
+  const normalized = rawList
+    .map(normalizeObfProduct)
+    .filter((item): item is ObfProductCandidate => item !== null);
+
+  // Put products that actually have INCI ingredients first
+  normalized.sort((a, b) => Number(b.hasIngredients) - Number(a.hasIngredients));
+  return normalized.slice(0, 10);
+}
+
 export async function searchOpenBeautyFacts(query: string): Promise<ObfProductCandidate[]> {
   const trimmed = query.trim();
   if (!trimmed) {
@@ -54,55 +87,93 @@ export async function searchOpenBeautyFacts(query: string): Promise<ObfProductCa
 
   const isBarcode = /^\d{8,14}$/.test(trimmed);
 
-  try {
-    if (isBarcode) {
-      const barcodeUrl = `https://world.openbeautyfacts.org/api/v2/product/${encodeURIComponent(trimmed)}.json?fields=code,product_name,product_name_en,product_name_ka,brands,image_front_small_url,image_small_url,image_url,ingredients_text,ingredients_text_en`;
-      const response = await fetch(barcodeUrl, {
-        headers: {
-          'User-Agent': OBF_USER_AGENT,
-          Accept: 'application/json',
-        },
-        signal: AbortSignal.timeout(10000),
-      });
-
-      if (response.ok) {
-        const data = (await response.json()) as { status?: number; product?: RawObfProduct };
-        if (data.status === 1 && data.product) {
-          const normalized = normalizeObfProduct(data.product);
-          if (normalized) {
-            return [normalized];
+  if (isBarcode) {
+    for (const domain of ['world.openbeautyfacts.org', 'world.openfoodfacts.org']) {
+      try {
+        const barcodeUrl = `https://${domain}/api/v2/product/${encodeURIComponent(trimmed)}.json`;
+        const response = await fetch(barcodeUrl, {
+          headers: {
+            'User-Agent': OBF_USER_AGENT,
+            Accept: 'application/json',
+          },
+          signal: AbortSignal.timeout(10000),
+        });
+        if (response.ok) {
+          const data = (await response.json()) as { status?: number; product?: RawObfProduct };
+          if (data.status === 1 && data.product) {
+            const normalized = normalizeObfProduct(data.product);
+            if (normalized) {
+              return [normalized];
+            }
           }
         }
+      } catch {
+        // Continue to next domain or search endpoint
       }
     }
-
-    const searchUrl = `https://world.openbeautyfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(
-      trimmed
-    )}&search_simple=1&action=process&json=1&page_size=5&fields=code,product_name,product_name_en,product_name_ka,brands,image_front_small_url,image_small_url,image_url,ingredients_text,ingredients_text_en`;
-
-    const response = await fetch(searchUrl, {
-      headers: {
-        'User-Agent': OBF_USER_AGENT,
-        Accept: 'application/json',
-      },
-      signal: AbortSignal.timeout(12000),
-    });
-
-    if (!response.ok) {
-      throw new Error(`Open Beauty Facts HTTP ${response.status}`);
-    }
-
-    const data = (await response.json()) as { products?: RawObfProduct[] };
-    const rawList = Array.isArray(data.products) ? data.products : [];
-
-    return rawList
-      .map(normalizeObfProduct)
-      .filter((item): item is ObfProductCandidate => item !== null)
-      .slice(0, 5);
-  } catch (err) {
-    console.error('Open Beauty Facts search failed:', err);
-    throw new Error('Open Beauty Facts ბაზასთან დაკავშირება ვერ მოხერხდა. გთხოვთ სცადოთ მოგვიანებით.');
   }
+
+  let obfFailed = false;
+  let results: ObfProductCandidate[] = [];
+
+  // 1. Primary: Open Beauty Facts search API (page_size=10)
+  try {
+    results = await fetchSearchEndpoint('world.openbeautyfacts.org', trimmed);
+  } catch (err) {
+    obfFailed = true;
+    console.warn('Open Beauty Facts search failed, trying Open Food Facts fallback:', err);
+  }
+
+  // 2. Fallback: Open Food Facts if OBF failed or returned nothing with ingredients
+  if (results.length === 0) {
+    try {
+      results = await fetchSearchEndpoint('world.openfoodfacts.org', trimmed);
+    } catch (err) {
+      console.warn('Open Food Facts fallback failed:', err);
+      if (obfFailed) {
+        // 3. Fallback: Gemini INCI lookup if both databases are unreachable
+        try {
+          const geminiResults = await lookupSkincareProductsWithGemini(trimmed);
+          if (geminiResults.length > 0) {
+            return geminiResults.map((item, idx) => ({
+              code: `AI-${idx + 1}`,
+              productName: item.productName,
+              brands: item.brands,
+              imageUrl: null,
+              ingredientsText: item.ingredientsText,
+              hasIngredients: item.ingredientsText.length > 0,
+            }));
+          }
+        } catch (geminiErr) {
+          console.warn('Gemini product lookup fallback failed:', geminiErr);
+        }
+        throw new Error(
+          'Open Beauty Facts ბაზასთან დაკავშირება ვერ მოხერხდა. გთხოვთ სცადოთ მოგვიანებით ან ატვირთოთ ეტიკეტის ფოტო.'
+        );
+      }
+    }
+  }
+
+  // If databases responded cleanly with 0 matches, try Gemini lookup for well-known products
+  if (results.length === 0) {
+    try {
+      const geminiResults = await lookupSkincareProductsWithGemini(trimmed);
+      if (geminiResults.length > 0) {
+        return geminiResults.map((item, idx) => ({
+          code: `AI-${idx + 1}`,
+          productName: item.productName,
+          brands: item.brands,
+          imageUrl: null,
+          ingredientsText: item.ingredientsText,
+          hasIngredients: item.ingredientsText.length > 0,
+        }));
+      }
+    } catch {
+      // Return empty results cleanly
+    }
+  }
+
+  return results;
 }
 
 /**

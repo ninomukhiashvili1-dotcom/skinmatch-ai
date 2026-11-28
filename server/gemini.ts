@@ -673,3 +673,60 @@ INSTRUCTIONS:
     summaryKa: parsed.summaryKa || 'პროდუქტების შედარება წარმატებით დასრულდა.',
   };
 }
+
+export async function lookupSkincareProductsWithGemini(
+  query: string
+): Promise<Array<{ productName: string; brands: string; ingredientsText: string }>> {
+  const ai = getGeminiClient();
+
+  const response = await generateWithModelFallback(ai, (model, thinkingLevel) => ({
+    model,
+    contents: `Find up to 3 real, well-known commercial skincare/cosmetic products matching the search query: "${query}".
+Only include products whose standard INCI ingredient list you are confident about. If the query is nonsensical or unknown, return an empty array.
+Return each product with:
+- productName: official product name
+- brands: brand name
+- ingredientsText: comma-separated standard INCI ingredient list.`,
+    config: {
+      thinkingConfig: { thinkingLevel },
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          products: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                productName: { type: Type.STRING },
+                brands: { type: Type.STRING },
+                ingredientsText: { type: Type.STRING },
+              },
+              required: ['productName', 'brands', 'ingredientsText'],
+            },
+          },
+        },
+        required: ['products'],
+      },
+    },
+  }));
+
+  const parsed = parseModelJson<{
+    products?: Array<{
+      productName?: string;
+      brands?: string;
+      ingredientsText?: string;
+    }>;
+  }>(response.text);
+
+  if (!Array.isArray(parsed.products)) return [];
+  return parsed.products
+    .filter((p) => p.productName && p.ingredientsText)
+    .map((p) => ({
+      productName: String(p.productName).trim(),
+      brands: String(p.brands || 'უცნობი ბრენდი').trim(),
+      ingredientsText: String(p.ingredientsText).trim(),
+    }))
+    .slice(0, 3);
+}
+

@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import type { ObfProductCandidate, ProductInputState } from '../types/skincare';
 import { processUploadedLabelImage } from '../utils/imageResize';
+import { searchSkincareProducts } from '../utils/productSearch';
 
 interface ProductInputCardProps {
   title: string;
@@ -154,26 +155,13 @@ export const ProductInputCard: React.FC<ProductInputCardProps> = ({
     setHasSearched(true);
 
     try {
-      const res = await fetch(
-        `/api/products/search?q=${encodeURIComponent(trimmed)}`
-      );
-      const raw = await res.text();
-      let data: { products?: ObfProductCandidate[]; error?: string } | null = null;
-      try {
-        data = raw ? (JSON.parse(raw) as { products?: ObfProductCandidate[]; error?: string }) : null;
-      } catch {
-        data = null;
-      }
-      if (!res.ok) {
-        const detail = data?.error || `HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ''}`;
-        throw new Error(detail);
-      }
-      setSearchResults(Array.isArray(data?.products) ? data.products : []);
+      const products = await searchSkincareProducts(trimmed);
+      setSearchResults(products);
     } catch (err) {
       setSearchError(
-        err instanceof Error
+        err instanceof Error && /[\u10A0-\u10FF]/.test(err.message)
           ? err.message
-          : 'Open Beauty Facts ბაზასთან დაკავშირება ვერ მოხერხდა.'
+          : 'Open Beauty Facts ბაზასთან დაკავშირება ვერ მოხერხდა. გთხოვთ სცადოთ მოგვიანებით ან ატვირთოთ ეტიკეტის ფოტო.'
       );
       setSearchResults([]);
     } finally {
