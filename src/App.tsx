@@ -9,6 +9,7 @@ import { HowItWorksStrip } from './components/HowItWorksStrip';
 import { Navbar } from './components/Navbar';
 import { ProductInputCard } from './components/ProductInputCard';
 import { ResultsDashboard } from './components/ResultsDashboard';
+import { SkincareChatbot } from './components/SkincareChatbot';
 import { TargetIngredientSection } from './components/TargetIngredientSection';
 import type {
   AnalysisResult,
@@ -437,7 +438,7 @@ export default function App() {
       <footer
         id="sources"
         aria-label="წყაროები და გაფრთხილება"
-        className="border-t border-[#E5E0D5] bg-white/60 py-8"
+        className="border-t border-[#E5E0D5] bg-white/60 pt-8 pb-24 sm:pb-14"
       >
         <div className="max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 flex flex-col gap-3 text-xs text-[#526058]">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -461,6 +462,13 @@ export default function App() {
           </p>
         </div>
       </footer>
+
+      <SkincareChatbot
+        analysisResult={analysisResult}
+        productA={productA}
+        productB={productB}
+        targetIngredient={targetIngredient}
+      />
     </div>
   );
 }

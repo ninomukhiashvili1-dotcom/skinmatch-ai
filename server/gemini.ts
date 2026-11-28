@@ -729,3 +729,25 @@ Return each product with:
     .slice(0, 3);
 }
 
+export async function chatSkincareAssistant(
+  systemInstruction: string,
+  contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }>
+): Promise<string> {
+  const ai = getGeminiClient();
+  const response = await generateWithModelFallback(ai, (model, thinkingLevel) => ({
+    model,
+    contents,
+    config: {
+      ...(thinkingLevel ? { thinkingConfig: { thinkingLevel } } : {}),
+      systemInstruction,
+      temperature: 0.4,
+    },
+  }));
+  const reply = response.text?.trim();
+  if (!reply) {
+    throw new Error('AI ასისტენტმა ცარიელი პასუხი დააბრუნა.');
+  }
+  return reply;
+}
+
+

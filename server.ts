@@ -9,6 +9,7 @@ import type {
   Step1ProductResult,
 } from './src/types/skincare.ts';
 import {
+  chatSkincareAssistant,
   extractIngredientsFromImage,
   mapGeminiErrorToGeorgian,
   standardizeAndCompareProducts,
@@ -254,6 +255,34 @@ async function startServer() {
       });
     } catch (err) {
       console.error('Combined Step 2-3 error:', err);
+      const mapped = mapGeminiErrorToGeorgian(err);
+      res.status(mapped.status).json({ error: mapped.message, code: mapped.code, details: mapped.details });
+    }
+  });
+
+  app.post('/api/chat', async (req, res) => {
+    try {
+      const body = req.body as {
+        systemInstruction?: string;
+        contents?: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }>;
+      };
+
+      if (
+        typeof body?.systemInstruction !== 'string' ||
+        !Array.isArray(body?.contents) ||
+        body.contents.length === 0
+      ) {
+        res.status(400).json({ error: 'გთხოვთ შეიყვანოთ შეკითხვა.' });
+        return;
+      }
+
+      const reply = await chatSkincareAssistant(
+        body.systemInstruction.slice(0, 12000),
+        body.contents.slice(-12)
+      );
+      res.json({ reply });
+    } catch (err) {
+      console.error('Chat error:', err);
       const mapped = mapGeminiErrorToGeorgian(err);
       res.status(mapped.status).json({ error: mapped.message, code: mapped.code, details: mapped.details });
     }
