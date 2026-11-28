@@ -15,8 +15,15 @@ import type {
 } from '../src/types/skincare.ts';
 import { verifyIngredientsWithObfTaxonomy } from './openBeautyFacts.ts';
 
-const PRIMARY_FLASH_MODEL = 'gemini-4-hydrogen';
-const FALLBACK_LITE_MODEL = 'gemini-3.1-flash-lite';
+const SERVER_MODEL_CHAIN: Array<{
+  model: string;
+  thinkingLevel?: ThinkingLevel;
+}> = [
+  { model: 'gemini-2.5-flash-lite' },
+  { model: 'gemini-2.5-flash' },
+  { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL },
+  { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
+];
 
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -60,23 +67,22 @@ async function generateWithModelFallback(
   ai: GoogleGenAI,
   buildParams: (
     model: string,
-    thinkingLevel: ThinkingLevel
+    thinkingLevel?: ThinkingLevel
   ) => GenerateContentParameters
 ): Promise<GenerateContentResponse> {
   const maxRetries = 3;
+  let lastErr: unknown;
 
-  const tryModelWithBackoff = async (
-    model: string,
-    thinkingLevel: ThinkingLevel
-  ): Promise<GenerateContentResponse> => {
-    let lastErr: unknown;
+  for (const entry of SERVER_MODEL_CHAIN) {
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       try {
-        return await ai.models.generateContent(buildParams(model, thinkingLevel));
+        return await ai.models.generateContent(
+          buildParams(entry.model, entry.thinkingLevel)
+        );
       } catch (err) {
         lastErr = err;
         if (isModelNotFoundError(err)) {
-          throw err;
+          break;
         }
         if (isTransientError(err) || isRateLimitError(err)) {
           if (attempt < maxRetries) {
@@ -85,24 +91,17 @@ async function generateWithModelFallback(
             await new Promise((resolve) => setTimeout(resolve, baseMs + jitterMs));
             continue;
           }
+          break;
         }
         throw err;
       }
     }
-    throw lastErr;
-  };
-
-  try {
-    return await tryModelWithBackoff(PRIMARY_FLASH_MODEL, ThinkingLevel.LOW);
-  } catch (err) {
-    if (isRateLimitError(err) || isTransientError(err) || isModelNotFoundError(err)) {
-      console.warn(
-        `Primary model (${PRIMARY_FLASH_MODEL}) unavailable/overloaded; falling back to ${FALLBACK_LITE_MODEL}.`
-      );
-      return await tryModelWithBackoff(FALLBACK_LITE_MODEL, ThinkingLevel.MINIMAL);
-    }
-    throw err;
+    console.warn(
+      `Model (${entry.model}) unavailable/overloaded; trying next fallback model.`
+    );
   }
+
+  throw lastErr;
 }
 
 function sanitizeErrorDetails(raw: string): string {
@@ -218,7 +217,7 @@ Inspect the uploaded image carefully:
       ],
     },
     config: {
-      thinkingConfig: { thinkingLevel },
+      ...(thinkingLevel ? { thinkingConfig: { thinkingLevel } } : {}),
       responseMimeType: 'application/json',
       responseSchema: {
         type: Type.OBJECT,
@@ -427,7 +426,7 @@ INSTRUCTIONS:
 4. summaryKa:
    - Write a practical 3-4 sentence comparison summary in Georgian covering key actives, hydration/barrier support, potential irritants, and skin-type suitability.`,
     config: {
-      thinkingConfig: { thinkingLevel },
+      ...(thinkingLevel ? { thinkingConfig: { thinkingLevel } } : {}),
       responseMimeType: 'application/json',
       responseSchema: {
         type: Type.OBJECT,
@@ -688,7 +687,7 @@ Return each product with:
 - brands: brand name
 - ingredientsText: comma-separated standard INCI ingredient list.`,
     config: {
-      thinkingConfig: { thinkingLevel },
+      ...(thinkingLevel ? { thinkingConfig: { thinkingLevel } } : {}),
       responseMimeType: 'application/json',
       responseSchema: {
         type: Type.OBJECT,

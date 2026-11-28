@@ -103,7 +103,12 @@ async function lookupClientProductsWithGemini(
   if (!apiKey) return [];
 
   const ai = new GoogleGenAI({ apiKey });
-  const models = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-4-hydrogen'];
+  const models = [
+    'gemini-2.5-flash-lite',
+    'gemini-2.5-flash',
+    'gemini-3.1-flash-lite',
+    'gemini-4-hydrogen',
+  ];
 
   for (const model of models) {
     try {
